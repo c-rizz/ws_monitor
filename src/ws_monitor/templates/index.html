@@ -89,11 +89,68 @@
       }
     }
 
+    function formatRatio(ratio) {
+      if (typeof ratio === "number" && !Number.isNaN(ratio)) {
+        return `Average utilization: ${(ratio * 100).toFixed(1)}%.`;
+      }
+      return "Average utilization: collecting data...";
+    }
+
+    async function refreshGpuGroupUsage() {
+      const container = document.getElementById("gpu-group-usage");
+      if (!container) {
+        return;
+      }
+      try {
+        const response = await fetch("/gpu_group_usage");
+        if (!response.ok) {
+          throw new Error("Network response was not ok");
+        }
+        const groups = await response.json();
+        container.textContent = "";
+        for (const group of groups) {
+          // Usage is counted per workstation, so a group tops out at 100% per workstation, whatever its GPUs
+          const nWs = group.workstations.length;
+          const gpuText = group.gpu_count === null ? "GPUs unknown" : `${group.gpu_count} GPU${group.gpu_count === 1 ? "" : "s"}`;
+          const title = document.createElement("h3");
+          title.className = "gpu-group-title";
+          title.textContent = `${group.group} — ${nWs} workstation${nWs === 1 ? "" : "s"}, ${gpuText} (max ${nWs * 100}%)`;
+          const members = document.createElement("p");
+          members.className = "gpu-group-members";
+          members.textContent = group.workstations.join(", ");
+          container.append(title, members);
+          const panels = document.createElement("div");
+          panels.className = "combined-usage-panels";
+          for (const [period, label, emptyMessage] of [
+            ["weekly", "Weekly", "No usage recorded in the last week."],
+            ["daily", "Daily", "No usage recorded in the last 24 hours."],
+          ]) {
+            const panel = document.createElement("div");
+            panel.className = "usage-panel";
+            const heading = document.createElement("h3");
+            heading.textContent = label;
+            const ratio = document.createElement("p");
+            ratio.className = "usage-ratio";
+            ratio.textContent = formatRatio(group[period].ratio);
+            const usage = document.createElement("pre");
+            usage.textContent = group[period].usage || emptyMessage;
+            panel.append(heading, ratio, usage);
+            panels.appendChild(panel);
+          }
+          container.appendChild(panels);
+        }
+      } catch (err) {
+        console.error("Error fetching GPU group usage:", err);
+        container.textContent = "Unable to load usage right now.";
+      }
+    }
+
     function refreshAllUsage() {
       USAGE_CARDS.forEach((card) => {
         refreshUserUsage(card);
         refreshUsageRatio(card);
       });
+      refreshGpuGroupUsage();
     }
 
     setInterval(refreshAllUsage, 60000);
@@ -194,7 +251,7 @@
   <pre id="stats-pre" class="loading">Loading latest stats...</pre>
 
   <section class="card user-usage-card">
-    <details class="usage-details">
+    <details class="usage-details" open>
       <summary class="user-usage-summary">
         <div class="user-usage-header">
           <h2>Aggregate Usage Share</h2>
@@ -214,6 +271,20 @@
             <pre id="user-usage-daily" class="loading">Loading daily usage...</pre>
           </div>
         </div>
+      </div>
+    </details>
+  </section>
+
+  <section class="card user-usage-card">
+    <details class="usage-details">
+      <summary class="user-usage-summary">
+        <div class="user-usage-header">
+          <h2>Usage Share by GPU Type</h2>
+        </div>
+        <span class="user-usage-chevron" aria-hidden="true">▼</span>
+      </summary>
+      <div class="user-usage-body" id="gpu-group-usage">
+        <pre class="loading">Loading usage by GPU type...</pre>
       </div>
     </details>
   </section>

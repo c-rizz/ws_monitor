@@ -329,6 +329,8 @@ class WorkstationStatus:
         self._active_secs = 0
         self._data_folder = data_folder
         self._stats_file = self._data_folder+"/stats.yaml"
+        # Model names of the workstation's GPUs, None until known. Saved, so offline workstations keep their GPU type
+        self.gpu_names : list[str] | None = None
 
         self._last_received_sessionid = float("-inf")
         self._last_received_seqnum = float("-inf")
@@ -345,6 +347,7 @@ class WorkstationStatus:
                 conf = yaml.safe_load(f)
                 self._monitored_secs = conf["monitored_secs"]
                 self._active_secs = conf["active_secs"]
+                self.gpu_names = conf.get("gpu_names", None)
             self.last_contact = os.path.getmtime(self._stats_file)
         except FileNotFoundError as e:
             logger.info(f"could not open file {self._stats_file}, will be created")
@@ -354,7 +357,8 @@ class WorkstationStatus:
     def _save_stats(self):
         with open(self._stats_file+".tmp", "w") as f:
             yaml.dump({"monitored_secs" : self._monitored_secs,
-                       "active_secs" : self._active_secs}, f)
+                       "active_secs" : self._active_secs,
+                       "gpu_names" : self.gpu_names}, f)
         os.replace(self._stats_file+".tmp", self._stats_file)
 
     def update_data(self, data):
@@ -374,6 +378,8 @@ class WorkstationStatus:
 
         self.data = data
         self.last_contact = time.time()
+        if "gpu" in data:
+            self.gpu_names = sorted(str(gpu["name"]) for gpu in data["gpu"].values())
         self.active_users, self.users_top_proc_age = self.get_active_users()
         if not hasattr(self, 'active_users_in_last_minute'):
             self.active_users_in_last_minute_times = {}
@@ -471,10 +477,13 @@ class Subscriber():
     def __init__(self,  server : str = "tcp://*:9452",
                         data_folder : str = "./data",
                         user_alias_lookup: dict[str, str] | None = None,
+                        gpu_groups: dict[str, list[str]] | None = None,
                         autostart : bool = True):
         self._server_url = server
         self.data_folder = data_folder
         self._user_alias_lookup: dict[str, str] = user_alias_lookup or {}
+        # Group name -> substrings of GPU model names that belong to it, matched case-insensitively
+        self._gpu_groups: dict[str, list[str]] = gpu_groups or {}
         logger.info(f"Using folder {os.path.abspath(data_folder)}")
         logger.info(f"Listening on '{server}'")
         self.reload(autostart=autostart)
@@ -792,10 +801,41 @@ class Subscriber():
             merged[canonical] = merged.get(canonical, 0) + minutes
         return merged
 
-    def get_total_usage_minutes(self, since_seconds_ago) -> dict[str, int]:
+    def gpu_group(self, ws_status: WorkstationStatus) -> str:
+        """The GPU group a workstation belongs to: the first configured group matching one of
+        its GPUs, otherwise its GPU models themselves."""
+        if ws_status.gpu_names is None:
+            return "Unknown GPU"
+        if len(ws_status.gpu_names) == 0:
+            return "No GPU"
+        for group, patterns in self._gpu_groups.items():
+            if any(pattern.lower() in name.lower() for pattern in patterns for name in ws_status.gpu_names):
+                return group
+        models = [name.removeprefix("NVIDIA ").removeprefix("GeForce ") for name in ws_status.gpu_names]
+        return " + ".join(f"{models.count(m)}x {m}" if models.count(m) > 1 else m for m in sorted(set(models)))
+
+    def get_workstations_by_gpu_group(self) -> dict[str, list[str]]:
+        groups: dict[str, list[str]] = {}
+        with self.data_rlock:
+            for ws_name, ws_status in sorted(self.stats.items()):
+                groups.setdefault(self.gpu_group(ws_status), []).append(ws_name)
+        return groups
+
+    def get_gpu_count(self, hostnames: list[str]) -> int | None:
+        """Total GPUs in the given workstations, None if any of them has unknown GPUs."""
+        with self.data_rlock:
+            gpu_names = [self.stats[h].gpu_names for h in hostnames if h in self.stats]
+        if any(names is None for names in gpu_names):
+            return None
+        return sum(len(names) for names in gpu_names)
+
+    def get_total_usage_minutes(self, since_seconds_ago, hostnames: list[str] | None = None) -> dict[str, int]:
+        """Usage minutes per user over all workstations, or only over the given hostnames."""
         user_tot_usage: dict[str, int] = {}
         with self.data_rlock:
             for ws_name, ws_status in self.stats.items():
+                if hostnames is not None and ws_name not in hostnames:
+                    continue
                 ws_user_usage = ws_status.usage_minutes_per_user(since_seconds_ago=since_seconds_ago)
                 for username, minutes in ws_user_usage.items():
                     if username not in user_tot_usage:
@@ -804,11 +844,13 @@ class Subscriber():
             user_tot_usage = self._merge_user_aliases(user_tot_usage)
         return user_tot_usage
     
-    def get_total_usage_ratio(self, since_seconds_ago) -> float:
+    def get_total_usage_ratio(self, since_seconds_ago, hostnames: list[str] | None = None) -> float:
         ratio_sum = 0.0
         ratio_count = 0
         with self.data_rlock:
             for ws_name, ws_status in self.stats.items():
+                if hostnames is not None and ws_name not in hostnames:
+                    continue
                 active_ratio = ws_status.activity_ratio(since_seconds_ago=since_seconds_ago)
                 if not np.isnan(active_ratio):
                     ratio_sum += active_ratio

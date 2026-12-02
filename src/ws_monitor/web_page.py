@@ -61,6 +61,18 @@ def build_user_alias_lookup(alias_section) -> dict[str, str]:
   return lookup
 
 
+def build_gpu_groups(groups_section) -> dict[str, list[str]]:
+  groups: dict[str, list[str]] = {}
+  if not isinstance(groups_section, dict):
+    return groups
+  for group, patterns in groups_section.items():
+    if isinstance(patterns, str):
+      patterns = [patterns]
+    if isinstance(group, str) and isinstance(patterns, (list, tuple)):
+      groups[group] = [p for p in patterns if isinstance(p, str)]
+  return groups
+
+
 def get_flask_secret_key() -> str:
   secret = os.environ.get(SECRET_KEY_ENV_VAR)
   if secret:
@@ -74,6 +86,7 @@ WEB_CONFIG_PATH = os.environ.get(CONFIG_ENV_VAR, DEFAULT_WEB_CONFIG_PATH)
 logger.info(f"web_config: reading config from {WEB_CONFIG_PATH}")
 WEB_CONFIG = load_web_config(WEB_CONFIG_PATH)
 USER_ALIAS_LOOKUP = build_user_alias_lookup(WEB_CONFIG.get("user_aliases", {}))
+GPU_GROUPS = build_gpu_groups(WEB_CONFIG.get("gpu_groups", {}))
 DEFAULT_DATA_DIR = os.path.join(os.path.expanduser("~"), ".local", "share", "ws_monitor", "data")
 DATA_DIR = WEB_CONFIG.get("data_dir", DEFAULT_DATA_DIR)
 SERVER_BOOT_ID = secrets.token_hex(8)
@@ -155,9 +168,33 @@ def global_stats():
 
 @app.route("/user_usage_percent_<int:duration_sec>")
 def user_usage_percent(duration_sec):
-  duration = duration_sec  # duration in seconds
-  usage_minutes = current_app.subscriber.get_total_usage_minutes(since_seconds_ago=duration)
-  total_minutes = duration // 60
+  usage_minutes = current_app.subscriber.get_total_usage_minutes(since_seconds_ago=duration_sec)
+  return Response(format_usage_percent(usage_minutes, duration_sec), mimetype="text/plain")
+
+
+@app.route("/gpu_group_usage")
+def gpu_group_usage():
+  """Weekly and daily usage share split by GPU group, one entry per group."""
+  subscriber = current_app.subscriber
+  groups = []
+  # Configured groups first, in config order, then the other models, then the not yet known ones
+  order = list(GPU_GROUPS)
+  group_sort_key = lambda item: (order.index(item[0]) if item[0] in order else len(order), item[0] == "Unknown GPU", item[0])
+  for group, hostnames in sorted(subscriber.get_workstations_by_gpu_group().items(), key=group_sort_key):
+    entry = {"group": group, "workstations": [demo_text(h) for h in hostnames],
+             "gpu_count": subscriber.get_gpu_count(hostnames)}
+    for period, duration_sec in (("weekly", 604800), ("daily", 86400)):
+      ratio = subscriber.get_total_usage_ratio(since_seconds_ago=duration_sec, hostnames=hostnames)
+      usage_minutes = subscriber.get_total_usage_minutes(since_seconds_ago=duration_sec, hostnames=hostnames)
+      entry[period] = {"ratio": None if math.isnan(ratio) else ratio,
+                       "usage": format_usage_percent(usage_minutes, duration_sec)}
+    groups.append(entry)
+  return jsonify(groups)
+
+
+def format_usage_percent(usage_minutes: dict[str, int], duration_sec: int) -> str:
+  """One row per user, as a percentage of the period, where 100% is one workstation used throughout."""
+  total_minutes = duration_sec // 60
   usage_percent = {user: (minutes / total_minutes) * 100 for user, minutes in usage_minutes.items() if total_minutes > 0}
   usage_percent = {k: v for k, v in usage_percent.items() if v >= 0.1}
   sorted_usage = sorted(((demo_text(user), percent) for user, percent in usage_percent.items()), key=lambda item: item[1], reverse=True)
@@ -182,7 +219,7 @@ def user_usage_percent(duration_sec):
           color = "⬜" #"🙃"
       rows.append(f"{color} {user.ljust(max_name_len)}  {percent:6.2f}%")
     usage_percent_text = "\n".join(rows)
-  return Response(usage_percent_text, mimetype="text/plain")
+  return usage_percent_text
 
 
 @app.route("/total_usage_ratio_<int:duration_sec>")
@@ -324,7 +361,7 @@ def ws_details_page(wsname):
 
 
 with app.app_context():
-  app.subscriber = Subscriber(user_alias_lookup=USER_ALIAS_LOOKUP, data_folder=DATA_DIR, autostart=False)
+  app.subscriber = Subscriber(user_alias_lookup=USER_ALIAS_LOOKUP, gpu_groups=GPU_GROUPS, data_folder=DATA_DIR, autostart=False)
 
 def main():
   import argparse

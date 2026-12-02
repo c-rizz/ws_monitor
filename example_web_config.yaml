@@ -22,3 +22,16 @@
 #   Please, <strong>DO NOT START NEW TASKS ON A WORKSTATION IF IT IS ALREADY IN USE</strong> by someone else!<br>
 #   If you need to use a workstation that is already in use, please <strong>CONTACT THE USER FIRST</strong>.<br>
 
+#
+# Use the gpu_groups section to group workstations by GPU type in the "Usage Share by GPU Type" panel.
+# Each key is a group name; the list contains parts of GPU model names (case-insensitive) that belong to it.
+# Workstations whose GPUs match no group are grouped by their GPU model.
+#
+# Example:
+# gpu_groups:
+#   RTX 5090 / 4090 / A6000:
+#     - "5090"
+#     - "4090"
+#     - "A6000"
+#   RTX 4080:
+#     - "4080"

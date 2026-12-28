@@ -10,7 +10,7 @@ from flask import Flask, render_template, redirect, request, url_for, Response, 
 import cv2
 import numpy as np
 import base64
-from datetime import datetime
+from datetime import datetime, timedelta
 import pprint
 import yaml
 from ws_monitor.subscriber import Subscriber, format_bytes
@@ -172,24 +172,145 @@ def user_usage_percent(duration_sec):
   return Response(format_usage_percent(usage_minutes, duration_sec), mimetype="text/plain")
 
 
+@app.route("/current_usage")
+def current_usage():
+  """Who is using the workstations right now, on the same scale as the usage lists: 100% per workstation."""
+  current = current_app.subscriber.get_current_usage()
+  # A workstation in use for the whole of a one-minute period counts as one minute: n workstations give n×100%
+  usage = format_usage_percent(current["workstations_by_user"], 60)
+  return jsonify({"usage": usage, "in_use": current["in_use"], "online": current["online"]})
+
+
 @app.route("/gpu_group_usage")
 def gpu_group_usage():
   """Weekly and daily usage share split by GPU group, one entry per group."""
-  subscriber = current_app.subscriber
+  now = datetime.now()
+  periods = {period: (now - timedelta(seconds=duration_sec), now) for period, duration_sec in (("weekly", 604800), ("daily", 86400))}
+  breakdowns = {period: current_app.subscriber.get_usage_breakdown(*period_range, by_gpu_group=True)
+                for period, period_range in periods.items()}
   groups = []
-  # Configured groups first, in config order, then the other models, then the not yet known ones
-  order = list(GPU_GROUPS)
-  group_sort_key = lambda item: (order.index(item[0]) if item[0] in order else len(order), item[0] == "Unknown GPU", item[0])
-  for group, hostnames in sorted(subscriber.get_workstations_by_gpu_group().items(), key=group_sort_key):
-    entry = {"group": group, "workstations": [demo_text(h) for h in hostnames],
-             "gpu_count": subscriber.get_gpu_count(hostnames)}
-    for period, duration_sec in (("weekly", 604800), ("daily", 86400)):
-      ratio = subscriber.get_total_usage_ratio(since_seconds_ago=duration_sec, hostnames=hostnames)
-      usage_minutes = subscriber.get_total_usage_minutes(since_seconds_ago=duration_sec, hostnames=hostnames)
-      entry[period] = {"ratio": None if math.isnan(ratio) else ratio,
-                       "usage": format_usage_percent(usage_minutes, duration_sec)}
+  for group in sorted_gpu_groups(set(breakdowns["weekly"]) | set(breakdowns["daily"])):
+    entries = [breakdown[group] for breakdown in breakdowns.values() if group in breakdown]
+    entry = gpu_group_entry(group, entries)
+    for period, period_range in periods.items():
+      entry[period] = usage_summary(breakdowns[period].get(group), *period_range)
     groups.append(entry)
   return jsonify(groups)
+
+
+def sorted_gpu_groups(groups) -> list[str]:
+  """Configured groups first, in config order, then the other models, then the not yet known ones."""
+  order = list(GPU_GROUPS)
+  return sorted(groups, key=lambda group: (order.index(group) if group in order else len(order), group == "Unknown GPU", group))
+
+
+def gpu_group_entry(group: str, breakdown_entries: list[dict]) -> dict:
+  """The group's workstations and GPU count (None if any workstation's GPUs are unknown), from its
+  get_usage_breakdown entries of one or more periods."""
+  gpus_by_ws = {}
+  for breakdown_entry in breakdown_entries:
+    gpus_by_ws.update(breakdown_entry["workstations"])
+  gpu_counts = [gpus_by_ws[ws] for ws in sorted(gpus_by_ws)]
+  return {"group": group, "workstations": [demo_text(ws) for ws in sorted(gpus_by_ws)],
+          "gpu_count": None if None in gpu_counts else sum(gpu_counts)}
+
+
+def usage_summary(breakdown_entry: dict | None, from_dt: datetime, to_dt: datetime) -> dict:
+  """Average utilization (the active share of the monitored workstation time), capacity (the monitored
+  workstation time as a percentage of the period, i.e. the most a share could reach given the workstations
+  monitored) and per-user usage text of a get_usage_breakdown entry, None if nothing was monitored."""
+  duration_sec = int((to_dt - from_dt).total_seconds())
+  if breakdown_entry is None or duration_sec <= 0:
+    return {"ratio": None, "capacity_percent": 0.0, "usage": ""}
+  return {"ratio": breakdown_entry["active"] / breakdown_entry["monitored"],
+          "capacity_percent": breakdown_entry["monitored"] * 60 / duration_sec * 100,
+          "usage": format_usage_percent(breakdown_entry["user_minutes"], duration_sec)}
+
+
+def calendar_period(kind: str, offset: int, now: datetime) -> tuple[datetime, datetime, str]:
+  """Start, end and label of the calendar day, week (Monday to Sunday) or month that is
+  offset periods away from the one containing now (0 for the current one, -1 for the one before)."""
+  today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+  if kind == "day":
+    start = today + timedelta(days=offset)
+    return start, start + timedelta(days=1), start.strftime("%a %d %b %Y")
+  if kind == "week":
+    start = today - timedelta(days=today.weekday()) + timedelta(weeks=offset)
+    end = start + timedelta(weeks=1)
+    return start, end, f"{start.strftime('%a %d %b')} – {(end - timedelta(days=1)).strftime('%a %d %b %Y')}"
+  if kind == "month":
+    months = today.year*12 + today.month - 1 + offset
+    start = datetime(months // 12, months % 12 + 1, 1)
+    end = datetime((months+1) // 12, (months+1) % 12 + 1, 1)
+    return start, end, start.strftime("%B %Y")
+  raise ValueError(f"unknown period kind '{kind}'")
+
+
+@app.route("/usage")
+def usage_page():
+  return render_template("usage.html")
+
+
+@app.route("/usage_period/<kind>/<int(signed=True):offset>")
+def usage_period(kind, offset):
+  """Usage share over a calendar period, overall and split by GPU group. A period still in
+  progress is measured up to now, so its percentages are relative to the time elapsed so far."""
+  if kind not in ("day", "week", "month") or offset > 0:
+    return jsonify({"error": "kind must be day, week or month, offset 0 or negative"}), 400
+  now = datetime.now()
+  start, end, label = calendar_period(kind, offset, now)
+  end = min(end, now)
+  overall = current_app.subscriber.get_usage_breakdown(start, end).get(None)
+  by_group = current_app.subscriber.get_usage_breakdown(start, end, by_gpu_group=True)
+  result = {"label": label, "in_progress": offset == 0, **usage_summary(overall, start, end)}
+  result["groups"] = [{**gpu_group_entry(group, [by_group[group]]), **usage_summary(by_group[group], start, end)}
+                      for group in sorted_gpu_groups(by_group)]
+  return jsonify(result)
+
+
+HEATMAP_COLUMNS = {"day": 30, "week": 26}
+
+@app.route("/usage_heatmap/<kind>/<int(signed=True):offset>")
+def usage_heatmap(kind, offset):
+  """Each user's usage share in a row of calendar periods, oldest first, around the one offset periods
+  back: the HEATMAP_COLUMNS[kind] days or weeks ending with it, or the months of its year. A period in
+  progress is measured up to now; periods still to come are empty, with future set."""
+  if kind not in ("day", "week", "month") or offset > 0:
+    return jsonify({"error": "kind must be day, week or month, offset 0 or negative"}), 400
+  now = datetime.now()
+  if kind == "month":
+    month = calendar_period(kind, offset, now)[0].month
+    column_offsets = list(range(offset - (month - 1), offset + (12 - month) + 1))
+  else:
+    column_offsets = list(range(offset - (HEATMAP_COLUMNS[kind] - 1), offset + 1))
+  columns = []
+  minutes_by_user_and_column: dict[str, list[int]] = {}
+  n_columns = len(column_offsets)
+  for i, column_offset in enumerate(column_offsets):
+    start, end, label = calendar_period(kind, column_offset, now)
+    end = min(end, now)
+    columns.append({"label": label, "short": short_period_label(kind, start), "in_progress": column_offset == 0,
+                    "future": column_offset > 0, "selected": column_offset == offset,
+                    "duration_sec": max(0, int((end - start).total_seconds()))})
+    entry = current_app.subscriber.get_usage_breakdown(start, end).get(None)
+    for user, minutes in (entry["user_minutes"] if entry else {}).items():
+      minutes_by_user_and_column.setdefault(user, [0]*n_columns)[i] = minutes
+  rows = [{"user": demo_text(user),
+           "percents": [minutes*60 / column["duration_sec"] * 100 if column["duration_sec"] > 0 else 0
+                        for minutes, column in zip(minutes_list, columns)]}
+          for user, minutes_list in sorted(minutes_by_user_and_column.items(), key=lambda item: sum(item[1]), reverse=True)]
+  rows = [row for row in rows if max(row["percents"]) >= 0.1]
+  return jsonify({"columns": columns, "rows": rows})
+
+
+def short_period_label(kind: str, start: datetime) -> str:
+  """A column heading for a heatmap: day of the month, the week's Monday, or the month's name. Weeks
+  name the month only on the first week starting in it, so narrow columns stay readable."""
+  if kind == "day":
+    return start.strftime("%d")
+  if kind == "week":
+    return start.strftime("%d %b") if start.day <= 7 else start.strftime("%d")
+  return start.strftime("%b")
 
 
 def format_usage_percent(usage_minutes: dict[str, int], duration_sec: int) -> str:

@@ -89,9 +89,10 @@
       }
     }
 
-    function formatRatio(ratio) {
+    // capacity: the monitored workstation time as a percentage of the period, the most a share can reach
+    function formatRatio(ratio, capacity) {
       if (typeof ratio === "number" && !Number.isNaN(ratio)) {
-        return `Average utilization: ${(ratio * 100).toFixed(1)}%.`;
+        return `Average utilization: ${(ratio * 100).toFixed(1)}%. Capacity: ${capacity.toFixed(0)}%.`;
       }
       return "Average utilization: collecting data...";
     }
@@ -109,12 +110,11 @@
         const groups = await response.json();
         container.textContent = "";
         for (const group of groups) {
-          // Usage is counted per workstation, so a group tops out at 100% per workstation, whatever its GPUs
           const nWs = group.workstations.length;
           const gpuText = group.gpu_count === null ? "GPUs unknown" : `${group.gpu_count} GPU${group.gpu_count === 1 ? "" : "s"}`;
           const title = document.createElement("h3");
           title.className = "gpu-group-title";
-          title.textContent = `${group.group} — ${nWs} workstation${nWs === 1 ? "" : "s"}, ${gpuText} (max ${nWs * 100}%)`;
+          title.textContent = `${group.group} — ${nWs} workstation${nWs === 1 ? "" : "s"}, ${gpuText}`;
           const members = document.createElement("p");
           members.className = "gpu-group-members";
           members.textContent = group.workstations.join(", ");
@@ -131,7 +131,7 @@
             heading.textContent = label;
             const ratio = document.createElement("p");
             ratio.className = "usage-ratio";
-            ratio.textContent = formatRatio(group[period].ratio);
+            ratio.textContent = formatRatio(group[period].ratio, group[period].capacity_percent);
             const usage = document.createElement("pre");
             usage.textContent = group[period].usage || emptyMessage;
             panel.append(heading, ratio, usage);
@@ -144,6 +144,26 @@
         container.textContent = "Unable to load usage right now.";
       }
     }
+
+    // Who is using the workstations right now: 100% per workstation a user was active on in the last minute
+    async function refreshCurrentUsage() {
+      const target = document.getElementById("user-usage-current");
+      const ratio = document.getElementById("usage-ratio-current");
+      try {
+        const response = await fetch("/current_usage");
+        if (!response.ok) {
+          throw new Error("Network response was not ok");
+        }
+        const data = await response.json();
+        ratio.textContent = `Workstations in use: ${data.in_use} of ${data.online} online.`;
+        target.textContent = data.usage || "Nobody is using the workstations right now.";
+        target.classList.remove("loading");
+      } catch (err) {
+        console.error("Error fetching current usage:", err);
+        target.textContent = "Unable to load usage right now.";
+      }
+    }
+    setInterval(refreshCurrentUsage, 10000);
 
     function refreshAllUsage() {
       USAGE_CARDS.forEach((card) => {
@@ -230,6 +250,7 @@
     window.onload = () => {
       refreshStats();
       refreshAllUsage();
+      refreshCurrentUsage();
       refreshResourceRequests();
       checkServerBootId();
     };
@@ -269,6 +290,11 @@
             <h3>Daily</h3>
             <p id="usage-ratio-daily" class="usage-ratio">Average utilization: collecting data...</p>
             <pre id="user-usage-daily" class="loading">Loading daily usage...</pre>
+          </div>
+          <div class="usage-panel">
+            <h3>Current</h3>
+            <p id="usage-ratio-current" class="usage-ratio">Workstations in use: loading...</p>
+            <pre id="user-usage-current" class="loading">Loading current usage...</pre>
           </div>
         </div>
       </div>

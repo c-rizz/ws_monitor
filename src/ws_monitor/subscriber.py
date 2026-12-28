@@ -290,6 +290,16 @@ class UsageStats:
             minutes_by_user[name] = active_minutes
         return minutes_by_user
 
+    def get_minutes_summary(self, from_datetime: datetime.datetime, to_datetime: datetime.datetime) -> tuple[int, int, dict[str, int]]:
+        """Active minutes, monitored minutes and active minutes per user in the range, in one pass."""
+        if from_datetime >= to_datetime:
+            return 0, 0, {}
+        activity, monitored, users = self._get_range(from_datetime, to_datetime)
+        active_minutes = int(np.count_nonzero(np.logical_and(activity, monitored)))
+        # Users past the 16 tracked bit positions have no minutes recorded
+        minutes_by_user = {name: int(np.count_nonzero(np.bitwise_and(users, 1 << idx))) for name, idx in self._users.items() if idx < 16}
+        return active_minutes, int(np.count_nonzero(monitored)), minutes_by_user
+
     def get_usage_ratio(self, start_datetime : datetime.datetime, end_datetime : datetime.datetime):
         if start_datetime >= end_datetime:
             return float("nan")
@@ -305,6 +315,10 @@ class UsageStats:
 
     
 
+
+
+def _floor_minute(dt: datetime.datetime) -> datetime.datetime:
+    return dt.replace(second=0, microsecond=0)
 
 
 class WorkstationStatus:
@@ -329,8 +343,10 @@ class WorkstationStatus:
         self._active_secs = 0
         self._data_folder = data_folder
         self._stats_file = self._data_folder+"/stats.yaml"
-        # Model names of the workstation's GPUs, None until known. Saved, so offline workstations keep their GPU type
-        self.gpu_names : list[str] | None = None
+        # The workstation's GPU model names over time, oldest first, as {"since": timestamp, "gpus": names}.
+        # The first entry's since is None: it also covers the time before GPUs were first recorded.
+        # Saved, so offline workstations keep their GPU type and past periods use the GPUs of the time.
+        self.gpu_history : list[dict[str, Any]] = []
 
         self._last_received_sessionid = float("-inf")
         self._last_received_seqnum = float("-inf")
@@ -347,7 +363,9 @@ class WorkstationStatus:
                 conf = yaml.safe_load(f)
                 self._monitored_secs = conf["monitored_secs"]
                 self._active_secs = conf["active_secs"]
-                self.gpu_names = conf.get("gpu_names", None)
+                self.gpu_history = conf.get("gpu_history", [])
+                if not self.gpu_history and conf.get("gpu_names") is not None:  # saved before GPU changes were tracked
+                    self.gpu_history = [{"since": None, "gpus": conf["gpu_names"]}]
             self.last_contact = os.path.getmtime(self._stats_file)
         except FileNotFoundError as e:
             logger.info(f"could not open file {self._stats_file}, will be created")
@@ -358,7 +376,7 @@ class WorkstationStatus:
         with open(self._stats_file+".tmp", "w") as f:
             yaml.dump({"monitored_secs" : self._monitored_secs,
                        "active_secs" : self._active_secs,
-                       "gpu_names" : self.gpu_names}, f)
+                       "gpu_history" : self.gpu_history}, f)
         os.replace(self._stats_file+".tmp", self._stats_file)
 
     def update_data(self, data):
@@ -379,7 +397,7 @@ class WorkstationStatus:
         self.data = data
         self.last_contact = time.time()
         if "gpu" in data:
-            self.gpu_names = sorted(str(gpu["name"]) for gpu in data["gpu"].values())
+            self._update_gpu_history(sorted(str(gpu["name"]) for gpu in data["gpu"].values()))
         self.active_users, self.users_top_proc_age = self.get_active_users()
         if not hasattr(self, 'active_users_in_last_minute'):
             self.active_users_in_last_minute_times = {}
@@ -389,6 +407,36 @@ class WorkstationStatus:
         self._update_activity()
         self._save_stats()
         return self
+
+    @property
+    def gpu_names(self) -> list[str] | None:
+        """The current GPU model names, None if not known yet."""
+        return self.gpu_history[-1]["gpus"] if self.gpu_history else None
+
+    def _update_gpu_history(self, gpu_names: list[str]):
+        current = self.gpu_names
+        if gpu_names == current:
+            return
+        if len(gpu_names) == 0 and current:
+            # Most likely a driver or NVML hiccup rather than every GPU being taken out
+            return
+        if current is not None:
+            logger.info(f"{self.hostname}: GPUs changed from {current} to {gpu_names}")
+        self.gpu_history.append({"since": None if current is None else time.time(), "gpus": gpu_names})
+
+    def gpu_intervals(self, from_dt: datetime.datetime, to_dt: datetime.datetime) -> list[tuple[list[str] | None, datetime.datetime, datetime.datetime]]:
+        """Splits the range where the workstation's GPUs changed, as (GPU names, or None if unknown, start, end)."""
+        if not self.gpu_history:
+            return [(None, from_dt, to_dt)]
+        intervals = []
+        for i, entry in enumerate(self.gpu_history):
+            since = entry["since"]
+            until = self.gpu_history[i+1]["since"] if i+1 < len(self.gpu_history) else None
+            start = from_dt if since is None else max(from_dt, _floor_minute(datetime.datetime.fromtimestamp(since)))
+            end = to_dt if until is None else min(to_dt, _floor_minute(datetime.datetime.fromtimestamp(until)))
+            if start < end:
+                intervals.append((entry["gpus"], start, end))
+        return intervals
 
     def _update_activity(self):
         active = 1 if len(self.active_users) > 0 else 0
@@ -801,62 +849,76 @@ class Subscriber():
             merged[canonical] = merged.get(canonical, 0) + minutes
         return merged
 
-    def gpu_group(self, ws_status: WorkstationStatus) -> str:
-        """The GPU group a workstation belongs to: the first configured group matching one of
-        its GPUs, otherwise its GPU models themselves."""
-        if ws_status.gpu_names is None:
+    def gpu_group(self, gpu_names: list[str] | None) -> str:
+        """The GPU group of a set of GPUs: the first configured group matching one of them,
+        otherwise the GPU models themselves."""
+        if gpu_names is None:
             return "Unknown GPU"
-        if len(ws_status.gpu_names) == 0:
+        if len(gpu_names) == 0:
             return "No GPU"
         for group, patterns in self._gpu_groups.items():
-            if any(pattern.lower() in name.lower() for pattern in patterns for name in ws_status.gpu_names):
+            if any(pattern.lower() in name.lower() for pattern in patterns for name in gpu_names):
                 return group
-        models = [name.removeprefix("NVIDIA ").removeprefix("GeForce ") for name in ws_status.gpu_names]
+        models = [name.removeprefix("NVIDIA ").removeprefix("GeForce ") for name in gpu_names]
         return " + ".join(f"{models.count(m)}x {m}" if models.count(m) > 1 else m for m in sorted(set(models)))
 
-    def get_workstations_by_gpu_group(self) -> dict[str, list[str]]:
-        groups: dict[str, list[str]] = {}
-        with self.data_rlock:
-            for ws_name, ws_status in sorted(self.stats.items()):
-                groups.setdefault(self.gpu_group(ws_status), []).append(ws_name)
-        return groups
-
-    def get_gpu_count(self, hostnames: list[str]) -> int | None:
-        """Total GPUs in the given workstations, None if any of them has unknown GPUs."""
-        with self.data_rlock:
-            gpu_names = [self.stats[h].gpu_names for h in hostnames if h in self.stats]
-        if any(names is None for names in gpu_names):
-            return None
-        return sum(len(names) for names in gpu_names)
-
-    def get_total_usage_minutes(self, since_seconds_ago, hostnames: list[str] | None = None) -> dict[str, int]:
-        """Usage minutes per user over all workstations, or only over the given hostnames."""
-        user_tot_usage: dict[str, int] = {}
+    def get_usage_breakdown(self, from_dt: datetime.datetime, to_dt: datetime.datetime,
+                            by_gpu_group: bool = False) -> dict[str | None, dict[str, Any]]:
+        """Usage totals over the range: overall under the None key, or per GPU group. Per GPU group, each
+        workstation's range is cut where its GPUs changed, so each part counts towards the group of the
+        GPUs it had at the time. Each entry has the active and monitored minutes summed over workstations,
+        the active minutes per user (aliases merged) and, for each workstation monitored in it, its number
+        of GPUs (None if unknown). Workstations not monitored in the range (not yet set up, or off) are left out."""
+        # Usage is stored per minute: whole minute boundaries make the parts of a split range add up exactly
+        from_dt, to_dt = _floor_minute(from_dt), _floor_minute(to_dt)
+        totals: dict[str | None, dict[str, Any]] = {}
         with self.data_rlock:
             for ws_name, ws_status in self.stats.items():
-                if hostnames is not None and ws_name not in hostnames:
-                    continue
-                ws_user_usage = ws_status.usage_minutes_per_user(since_seconds_ago=since_seconds_ago)
-                for username, minutes in ws_user_usage.items():
-                    if username not in user_tot_usage:
-                        user_tot_usage[username] = 0
-                    user_tot_usage[username] += minutes
-            user_tot_usage = self._merge_user_aliases(user_tot_usage)
-        return user_tot_usage
-    
-    def get_total_usage_ratio(self, since_seconds_ago, hostnames: list[str] | None = None) -> float:
-        ratio_sum = 0.0
-        ratio_count = 0
+                parts = ws_status.gpu_intervals(from_dt, to_dt) if by_gpu_group else [(ws_status.gpu_names, from_dt, to_dt)]
+                for gpu_names, start, end in parts:
+                    active, monitored, minutes_by_user = ws_status.get_usage_stats().get_minutes_summary(start, end)
+                    if monitored == 0:
+                        continue
+                    entry = totals.setdefault(self.gpu_group(gpu_names) if by_gpu_group else None,
+                                              {"active": 0, "monitored": 0, "user_minutes": {}, "workstations": {}})
+                    entry["active"] += active
+                    entry["monitored"] += monitored
+                    for user, minutes in minutes_by_user.items():
+                        entry["user_minutes"][user] = entry["user_minutes"].get(user, 0) + minutes
+                    entry["workstations"][ws_name] = None if gpu_names is None else max(len(gpu_names), entry["workstations"].get(ws_name) or 0)
+        for entry in totals.values():
+            entry["user_minutes"] = self._merge_user_aliases(entry["user_minutes"])
+        return totals
+
+    def get_current_usage(self, max_age_sec: float = 120) -> dict[str, Any]:
+        """Who is using the workstations right now: for each user (aliases merged), the number of workstations
+        they were active on in the last minute, plus how many workstations are in use and how many are online
+        (heard from in the last max_age_sec)."""
+        ws_by_user: dict[str, set[str]] = {}
+        online = in_use = 0
         with self.data_rlock:
             for ws_name, ws_status in self.stats.items():
-                if hostnames is not None and ws_name not in hostnames:
+                if time.time() - ws_status.last_contact > max_age_sec:
                     continue
-                active_ratio = ws_status.activity_ratio(since_seconds_ago=since_seconds_ago)
-                if not np.isnan(active_ratio):
-                    ratio_sum += active_ratio
-                    ratio_count += 1
-        total_ratio = ratio_sum / ratio_count if ratio_count > 0 else float("nan")
-        return total_ratio
+                online += 1
+                users = getattr(ws_status, "active_users_in_last_minute", [])
+                if users:
+                    in_use += 1
+                for user in users:
+                    ws_by_user.setdefault(self._user_alias_lookup.get(user, user), set()).add(ws_name)
+        return {"workstations_by_user": {user: len(ws) for user, ws in ws_by_user.items()},
+                "in_use": in_use, "online": online}
+
+    def get_total_usage_minutes(self, since_seconds_ago) -> dict[str, int]:
+        now = datetime.datetime.now()
+        entry = self.get_usage_breakdown(now - datetime.timedelta(seconds=since_seconds_ago), now).get(None)
+        return entry["user_minutes"] if entry else {}
+
+    def get_total_usage_ratio(self, since_seconds_ago) -> float:
+        """Fraction of the monitored workstation time that was active."""
+        now = datetime.datetime.now()
+        entry = self.get_usage_breakdown(now - datetime.timedelta(seconds=since_seconds_ago), now).get(None)
+        return entry["active"] / entry["monitored"] if entry else float("nan")
 
     def receiver_worker(self, bind_to : str):
         system_state_topic = b'system_stats'

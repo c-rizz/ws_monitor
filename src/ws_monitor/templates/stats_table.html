@@ -15,6 +15,7 @@
       <th class="number" title="Share of the last 24 hours in which someone was using it">Daily load</th>
       <th class="number" title="Share of the last 7 days in which someone was using it">Weekly load</th>
       <th title="Users active in the last minute, and for how long their main GPU process has been running">Active users</th>
+      <th title="For how long each active user has been using it, ignoring breaks of up to 2 minutes">Active for</th>
     </tr>
   </thead>
   <tbody>
@@ -34,6 +35,7 @@
       <td class="number">{{ row.daily_load }}</td>
       <td class="number">{{ row.weekly_load }}</td>
       <td>{{ row.active_users }}</td>
+      <td>{{ row.active_periods }}</td>
     </tr>
     {% endfor %}
   </tbody>

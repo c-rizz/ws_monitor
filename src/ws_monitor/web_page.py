@@ -193,7 +193,8 @@ def stats_table_rows() -> list[dict[str, str]]:
                  "top_vram_users": text(stats.get("top_vram_users")),
                  "daily_load": percent(stats.get("daily_load")),
                  "weekly_load": percent(stats.get("weekly_load")),
-                 "active_users": text(stats.get("active_users"))})
+                 "active_users": text(stats.get("active_users")),
+                 "active_periods": text(stats.get("active_periods"))})
   return rows
 
 @app.route("/user_usage_percent_<int:duration_sec>")

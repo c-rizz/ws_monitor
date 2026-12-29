@@ -176,12 +176,16 @@ def stats_table_rows() -> list[dict[str, str]]:
     return str(value).translate(str.maketrans("", "", "[]'"))  # with several GPUs it's a list, already as text
   def percent(ratio, decimals=1) -> str:
     return "–" if ratio is None or math.isnan(ratio) else f"{ratio*100:.{decimals}f}%"
+  def check(slurm, key) -> str:
+    return ("✓" if slurm[key] else "") if isinstance(slurm, dict) else "–"
   rows = []
   for stats in current_app.subscriber.get_stats_recap_dictlist():
     disk_ratio = stats.get("disk_usage_ratio", float("nan"))
     rows.append({"hostname": stats["hostname"],
                  "age": format_age(stats["age"]),
                  "status": stats["status"].strip(),
+                 "slurm_node": check(stats.get("slurm"), "is_node"),
+                 "slurm_job": check(stats.get("slurm"), "has_job"),
                  "ip": text(stats.get("ip")),
                  "cpu": text(stats.get("CPU")),
                  "ram": text(stats.get("RAM")),

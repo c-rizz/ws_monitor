@@ -4,6 +4,8 @@
       <th>Workstation</th>
       <th class="number" title="Time since the last data received from the workstation">Updated</th>
       <th class="status" title="🟩 free, 🟥 in use, 🟨 not responding, 🟧 no data">Status</th>
+      <th class="status" title="✓ if it's a Slurm node, i.e. slurmd is running on it">Slurm</th>
+      <th class="status" title="✓ if it's running a Slurm job">Job</th>
       <th>IP</th>
       <th class="number">CPU</th>
       <th class="number">RAM</th>
@@ -24,6 +26,8 @@
       <td><a href="/{{ row.hostname }}/recap">{{ row.hostname }}</a></td>
       <td class="number">{{ row.age }}</td>
       <td class="status">{{ row.status }}</td>
+      <td class="status">{{ row.slurm_node }}</td>
+      <td class="status">{{ row.slurm_job }}</td>
       <td>{{ row.ip }}</td>
       <td class="number">{{ row.cpu }}</td>
       <td class="number">{{ row.ram }}</td>

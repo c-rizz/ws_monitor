@@ -798,6 +798,7 @@ class Subscriber():
                                     "age" : age,
                                     "status" : status,
                                     "ip" : data.get('ip', 'N/A'),
+                                    "slurm" : data.get("slurm"),  # absent from older publishers
                                     "CPU" : f"{cpu_stats['cpu_utilization_ratio']*100:.0f}%",
                                     "RAM" : f"{cpu_stats['cpu_mem_fill_ratio']*100:.2f}%",
                                     "GPU" : str(gpus_usage),

@@ -134,6 +134,20 @@ def get_cpu_infos():
                 "memratio_by_user" : get_memory_usage_by_user_psutil(),
                 "cores_by_user" : get_cpu_cores_by_user()}
 
+def get_slurm_info():
+    """Whether this machine is a Slurm node (slurmd is running) and whether it's running a Slurm job."""
+    is_node = has_job = False
+    for proc in psutil.process_iter(attrs=['name']):
+        if proc.info['name'] == "slurmd":
+            is_node = True
+        elif proc.info['name'] == "slurmstepd" and not has_job:
+            try:
+                # Titled "slurmstepd: [<job id>.<step>]". There can also be a "slurmstepd infinity", which isn't a job's.
+                has_job = re.match(r"slurmstepd: \[\d", " ".join(proc.cmdline())) is not None
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+    return {"is_node": is_node, "has_job": has_job}
+
 def get_disk_info():
     total, used, free = shutil.disk_usage("/")
     return {"stats" : { "disk_total_size" : total,
@@ -277,6 +291,7 @@ def main() -> None:
             data["ip"] = get_ip()
             data["gpu"] = get_gpus_infos()
             data["cpu"] = get_cpu_infos()
+            data["slurm"] = get_slurm_info()
             data["disk"] = get_disk_info()
             data["disk_users"] = get_disk_usage_by_user()
 

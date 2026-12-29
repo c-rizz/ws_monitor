@@ -177,7 +177,7 @@ def stats_table_rows() -> list[dict[str, str]]:
   def percent(ratio, decimals=1) -> str:
     return "–" if ratio is None or math.isnan(ratio) else f"{ratio*100:.{decimals}f}%"
   def check(slurm, key) -> str:
-    return ("✓" if slurm[key] else "") if isinstance(slurm, dict) else "–"
+    return ("✓" if slurm[key] else "✗") if isinstance(slurm, dict) else "–"
   rows = []
   for stats in current_app.subscriber.get_stats_recap_dictlist():
     disk_ratio = stats.get("disk_usage_ratio", float("nan"))

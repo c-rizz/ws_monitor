@@ -570,6 +570,8 @@ def main():
       def load_config(self):
         self.cfg.set("bind", f"0.0.0.0:{args.port}")
         self.cfg.set("workers", 1)  # only one process can hold the ZMQ socket
+        self.cfg.set("worker_class", "gthread")  # with a single thread, a client that connects but sends nothing blocks all others
+        self.cfg.set("threads", 32)  # a silent client holds one for up to 5 seconds
         self.cfg.set("post_fork", post_fork)
       def load(self):
         return app

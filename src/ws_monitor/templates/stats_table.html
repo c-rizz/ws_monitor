@@ -1,0 +1,40 @@
+<table class="stats-table">
+  <thead>
+    <tr>
+      <th>Workstation</th>
+      <th class="number" title="Time since the last data received from the workstation">Updated</th>
+      <th class="status" title="🟩 free, 🟥 in use, 🟨 not responding, 🟧 no data">Status</th>
+      <th>IP</th>
+      <th class="number">CPU</th>
+      <th class="number">RAM</th>
+      <th class="number">GPU</th>
+      <th class="number">VRAM</th>
+      <th class="number">Disk</th>
+      <th title="User using the most RAM">Top RAM user</th>
+      <th title="User using the most VRAM">Top VRAM user</th>
+      <th class="number" title="Share of the last 24 hours in which someone was using it">Daily load</th>
+      <th class="number" title="Share of the last 7 days in which someone was using it">Weekly load</th>
+      <th title="Users active in the last minute, and for how long their main GPU process has been running">Active users</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td><a href="/{{ row.hostname }}/recap">{{ row.hostname }}</a></td>
+      <td class="number">{{ row.age }}</td>
+      <td class="status">{{ row.status }}</td>
+      <td>{{ row.ip }}</td>
+      <td class="number">{{ row.cpu }}</td>
+      <td class="number">{{ row.ram }}</td>
+      <td class="number">{{ row.gpu }}</td>
+      <td class="number">{{ row.vram }}</td>
+      <td class="number {{ row.disk_class }}">{{ row.disk }}</td>
+      <td>{{ row.top_mem_user }}</td>
+      <td>{{ row.top_vram_users }}</td>
+      <td class="number">{{ row.daily_load }}</td>
+      <td class="number">{{ row.weekly_load }}</td>
+      <td>{{ row.active_users }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>

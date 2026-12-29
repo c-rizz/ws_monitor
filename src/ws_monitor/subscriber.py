@@ -614,9 +614,8 @@ class Subscriber():
     def get_ws_names(self):
         return [name for name in self.stats.keys()]
 
-    def get_stats_recap(self, cell_filter = lambda cell: cell):
-        """The main page's table as space-aligned text. cell_filter is applied to each cell
-        before the column widths are computed, so it can change the cells' length."""
+    def get_stats_recap(self):
+        """The state of the workstations as space-aligned text, printed when running this file."""
         stats_list = self.get_stats_recap_dictlist()
         s = ""
         lines = []
@@ -642,7 +641,6 @@ class Subscriber():
                 lines.append(  [f"{all_stats['hostname']}",
                                 f"[{format_age(all_stats['age'])}]",
                                 f" {all_stats['status']}"])
-        lines = [[cell_filter(cell) for cell in line] for line in lines]
 
         if len(lines)>0:
             cols = 0

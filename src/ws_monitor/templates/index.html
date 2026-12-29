@@ -33,7 +33,7 @@
           throw new Error("Network response was not ok");
         }
         const text = await response.text();
-        document.getElementById("stats-pre").innerHTML = text;
+        document.getElementById("stats").innerHTML = text;
       } catch (err) {
         console.error("Error fetching stats:", err);
       }
@@ -269,7 +269,7 @@
   </div>
 
 
-  <pre id="stats-pre" class="loading">Loading latest stats...</pre>
+  <div id="stats" class="loading">Loading latest stats...</div>
 
   <section class="card user-usage-card">
     <details class="usage-details" open>

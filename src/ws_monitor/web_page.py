@@ -13,7 +13,7 @@ import base64
 from datetime import datetime, timedelta
 import pprint
 import yaml
-from ws_monitor.subscriber import Subscriber, format_bytes
+from ws_monitor.subscriber import Subscriber, format_age, format_bytes
 
 # a nice reference can be found at : https://blog.miguelgrinberg.com/post/flask-video-streaming-revisited
 
@@ -161,10 +161,40 @@ def global_stats():
       cache_age = now - _global_stats_cache["timestamp"]
       if cache_age >= _global_stats_cache_ttl_sec:
         logger.debug(f"Refreshing global stats cache (age {cache_age:.2f}s)")
-        _global_stats_cache["payload"] = current_app.subscriber.get_stats_recap(cell_filter=demo_text)
+        _global_stats_cache["payload"] = render_template("stats_table.html", rows=stats_table_rows())
         _global_stats_cache["timestamp"] = now
       stats = _global_stats_cache["payload"]
-    return Response(stats, mimetype="text/plain")
+    return Response(stats, mimetype="text/html")
+
+def stats_table_rows() -> list[dict[str, str]]:
+  """The cells of the main page's table, one row per workstation. Those not known are a dash."""
+  def text(value) -> str:
+    if value is None or value == "???" or (isinstance(value, float) and math.isnan(value)):
+      return "–"
+    if isinstance(value, list):
+      return ", ".join(value)
+    return str(value).translate(str.maketrans("", "", "[]'"))  # with several GPUs it's a list, already as text
+  def percent(ratio, decimals=1) -> str:
+    return "–" if ratio is None or math.isnan(ratio) else f"{ratio*100:.{decimals}f}%"
+  rows = []
+  for stats in current_app.subscriber.get_stats_recap_dictlist():
+    disk_ratio = stats.get("disk_usage_ratio", float("nan"))
+    rows.append({"hostname": stats["hostname"],
+                 "age": format_age(stats["age"]),
+                 "status": stats["status"].strip(),
+                 "ip": text(stats.get("ip")),
+                 "cpu": text(stats.get("CPU")),
+                 "ram": text(stats.get("RAM")),
+                 "gpu": text(stats.get("GPU")),
+                 "vram": text(stats.get("VRAM")),
+                 "disk": percent(disk_ratio, decimals=2),
+                 "disk_class": "disk-full" if disk_ratio > 0.99 else "disk-almost-full" if disk_ratio > 0.95 else "",
+                 "top_mem_user": text(stats.get("top_mem_user")),
+                 "top_vram_users": text(stats.get("top_vram_users")),
+                 "daily_load": percent(stats.get("daily_load")),
+                 "weekly_load": percent(stats.get("weekly_load")),
+                 "active_users": text(stats.get("active_users"))})
+  return rows
 
 @app.route("/user_usage_percent_<int:duration_sec>")
 def user_usage_percent(duration_sec):

@@ -119,7 +119,7 @@ h3 {
 }
 
 /* Stats display */
-#stats-pre,
+#stats,
 .user-usage-card pre,
 .disk-usage-pre {
   background-color: var(--code-bg);
@@ -134,12 +134,51 @@ h3 {
   margin-top: 0.75rem;
 }
 
-#stats-pre a {
+#stats a {
     color: var(--stats-pre-link-color);
 }
 
-#stats-pre a:hover {
+#stats a:hover {
     color: var(--stats-pre-link-hover-color);
+}
+
+.stats-table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.stats-table th,
+.stats-table td {
+  padding: 0.25rem 0.6rem;
+  border: none;
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.stats-table th {
+  font-size: inherit;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.stats-table .number {
+  text-align: right;
+}
+
+.stats-table .status {
+  text-align: center;
+}
+
+.stats-table .disk-almost-full {
+  color: orange;
+}
+
+.stats-table .disk-full {
+  color: red;
 }
 
 .stats-card h2 {
@@ -306,7 +345,7 @@ button:hover, .button:hover {
     font-size: 2rem;
   }
   
-  #stats-pre {
+  #stats {
     font-size: 0.85rem;
     padding: 1rem;
   }

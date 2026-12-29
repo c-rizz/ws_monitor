@@ -135,18 +135,29 @@ def get_cpu_infos():
                 "cores_by_user" : get_cpu_cores_by_user()}
 
 def get_slurm_info():
-    """Whether this machine is a Slurm node (slurmd is running) and whether it's running a Slurm job."""
+    """Whether this machine is a Slurm node (slurmd is running), whether it's running a Slurm job, and whose."""
     is_node = has_job = False
+    job_users = set()
     for proc in psutil.process_iter(attrs=['name']):
         if proc.info['name'] == "slurmd":
             is_node = True
-        elif proc.info['name'] == "slurmstepd" and not has_job:
+        elif proc.info['name'] == "slurmstepd":
             try:
                 # Titled "slurmstepd: [<job id>.<step>]". There can also be a "slurmstepd infinity", which isn't a job's.
-                has_job = re.match(r"slurmstepd: \[\d", " ".join(proc.cmdline())) is not None
+                if re.match(r"slurmstepd: \[\d", " ".join(proc.cmdline())) is None:
+                    continue
+                has_job = True
+                children = proc.children()
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
-    return {"is_node": is_node, "has_job": has_job}
+            # slurmstepd itself runs as root, the job's processes are its children
+            for child in children:
+                try:
+                    job_users.add(resolve_username(child))
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+    job_users.discard("root")  # Slurm's own helper processes
+    return {"is_node": is_node, "has_job": has_job, "job_users": sorted(job_users)}
 
 def get_disk_info():
     total, used, free = shutil.disk_usage("/")

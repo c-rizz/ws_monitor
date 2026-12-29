@@ -520,6 +520,8 @@ class WorkstationStatus:
         for user, cores_sum in cores_sum_by_user.items():
             if cores_sum/len(self._cpu_samples) >= self.CPU_ACTIVE_CORES:
                 active_users.add(user)
+        # Whoever is running a Slurm job is holding the workstation, however little the job uses
+        active_users.update(self.data.get("slurm", {}).get("job_users", []))  # absent from older publishers
         return list(active_users), users_top_proc_age
     
     def daily_activity_ratio(self):

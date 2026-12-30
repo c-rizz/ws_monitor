@@ -53,7 +53,6 @@ almost_white = np.array([230, 226, 225])
 
 class UsageStats:
     _MINUTES_PER_YEAR_BUFFER = 60*24*366  # sized for leap years; the tail is simply unused otherwise
-    MAX_INACTIVITY_GAP_MINUTES = 2  # a user inactive for longer than this starts a new period of activity
 
     def __init__(self, filepath : str, wsname : str):
         self._wsname = wsname
@@ -119,7 +118,7 @@ class UsageStats:
             cursor += datetime.timedelta(minutes=take)
         return activity, monitored, users
 
-    def _get_last_users(self, dt : datetime.datetime, minutes : int) -> np.ndarray:
+    def get_last_users(self, dt : datetime.datetime, minutes : int) -> np.ndarray:
         """The users array of the last minutes up to dt's (included), shorter if there's no older history."""
         end = self.get_datetime_idx(dt) + 1
         year = dt.year
@@ -131,23 +130,13 @@ class UsageStats:
             end = self.get_datetime_idx(datetime.datetime(year, 12, 31, 23, 59)) + 1
         return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.uint16)
 
-    def get_active_period_minutes(self, user : str, dt : datetime.datetime) -> int | None:
-        """For how long the user has been active at dt, bridging inactivity (or missing data) of up to
-        MAX_INACTIVITY_GAP_MINUTES. None if the user's activity isn't recorded."""
-        user_idx = self._users.get(user)
-        if user_idx is None or user_idx >= 16:
-            return None
-        window = 60*24
-        while True:
-            users = self._get_last_users(dt, window)
-            active = np.flatnonzero(np.bitwise_and(users, 1 << user_idx))
-            if len(active) == 0 or len(users)-1 - active[-1] > self.MAX_INACTIVITY_GAP_MINUTES:
-                return 0
-            gaps = np.flatnonzero(np.diff(active) > self.MAX_INACTIVITY_GAP_MINUTES + 1)
-            start = active[gaps[-1]+1] if len(gaps) > 0 else active[0]
-            if start > self.MAX_INACTIVITY_GAP_MINUTES or len(users) < window:
-                return int(len(users)-1 - start)
-            window *= 10  # the period may have started earlier than this, look further back
+    def get_users_mask(self, users : set[str]) -> int:
+        """The bits of the users array that stand for any of these users (those past the 16 tracked have none)."""
+        return sum(1 << idx for name, idx in self._users.items() if name in users and idx < 16)
+
+    def is_tracked(self, user : str) -> bool:
+        """False if the user is past the 16 tracked bit positions, so their activity isn't recorded."""
+        return self._users.get(user, 0) < 16
 
     def update(self, is_active : bool, active_users : list[str] = []):
         dt = datetime.datetime.now()
@@ -550,16 +539,14 @@ class WorkstationStatus:
             to_datetime = now
         )
 
-    def active_period(self, user: str) -> datetime.timedelta | None:
-        """For how long the user had been active when the workstation was last heard from, None if not recorded."""
-        minutes = self._usage_stats.get_active_period_minutes(user, datetime.datetime.fromtimestamp(self.last_contact))
-        return None if minutes is None else datetime.timedelta(minutes=minutes)
-
     def get_usage_stats(self):
         return self._usage_stats
     
 
 class Subscriber():
+    # Dropping below the current number of workstations for up to this long doesn't restart a user's active time
+    MAX_INACTIVITY_GAP_MINUTES = 2
+
     def __init__(self,  server : str = "tcp://*:9452",
                         data_folder : str = "./data",
                         user_alias_lookup: dict[str, str] | None = None,
@@ -811,9 +798,7 @@ class Subscriber():
                                     "top_vram_users" : top_vram_users_str,
                                     "daily_load" : ws_status.daily_activity_ratio(),
                                     "weekly_load" : ws_status.weekly_activity_ratio(),
-                                    "active_users" : [u+"["+str(active_users_top_proc_age.get(u, "-"))+"]" for u in active_users],
-                                    "active_periods" : [f"{u} {'–' if period is None else period}" for u, period in
-                                                        ((u, ws_status.active_period(u)) for u in active_users)]
+                                    "active_users" : [u+"["+str(active_users_top_proc_age.get(u, "-"))+"]" for u in active_users]
                                     }
                         if age > 300:
                             preserved_keys = {"hostname", "status", "age", "ip"}
@@ -931,9 +916,11 @@ class Subscriber():
 
     def get_current_usage(self, max_age_sec: float = 120) -> dict[str, Any]:
         """Who is using the workstations right now: for each user (aliases merged), the number of workstations
-        they were active on in the last minute, plus how many workstations are in use and how many are online
-        (heard from in the last max_age_sec)."""
+        they were active on in the last minute and for how many minutes they've been active on at least that many
+        (None if not recorded), plus how many workstations are in use and how many are online (heard from in the
+        last max_age_sec)."""
         ws_by_user: dict[str, set[str]] = {}
+        untracked_users: set[str] = set()
         online = in_use = 0
         with self.data_rlock:
             for ws_name, ws_status in self.stats.items():
@@ -944,9 +931,39 @@ class Subscriber():
                 if users:
                     in_use += 1
                 for user in users:
-                    ws_by_user.setdefault(self._user_alias_lookup.get(user, user), set()).add(ws_name)
+                    canonical = self._user_alias_lookup.get(user, user)
+                    ws_by_user.setdefault(canonical, set()).add(ws_name)
+                    if not ws_status.get_usage_stats().is_tracked(user):
+                        untracked_users.add(canonical)
+            now = datetime.datetime.now()
+            minutes_by_user = {user: None if user in untracked_users else self._get_active_minutes(user, len(ws), now)
+                               for user, ws in ws_by_user.items()}
         return {"workstations_by_user": {user: len(ws) for user, ws in ws_by_user.items()},
-                "in_use": in_use, "online": online}
+                "active_minutes_by_user": minutes_by_user, "in_use": in_use, "online": online}
+
+    def _get_active_minutes(self, user: str, n_workstations: int, dt: datetime.datetime) -> int:
+        """For how many minutes, up to dt, the user (aliases merged) has been active on at least n_workstations
+        at once, whichever they were, bridging gaps of up to MAX_INACTIVITY_GAP_MINUTES."""
+        names = {user} | {alias for alias, canonical in self._user_alias_lookup.items() if canonical == user}
+        all_stats = [ws_status.get_usage_stats() for ws_status in self.stats.values()]
+        masks = [(stats, mask) for stats in all_stats if (mask := stats.get_users_mask(names)) != 0]
+        window = 60*24
+        while True:
+            counts = np.zeros(window, dtype=np.uint8)
+            history_len = 0
+            for stats, mask in masks:
+                users = stats.get_last_users(dt, window)
+                counts[window-len(users):] += np.bitwise_and(users, mask) != 0
+                history_len = max(history_len, len(users))
+            counts = counts[window-history_len:]
+            active = np.flatnonzero(counts >= n_workstations)
+            if len(active) == 0 or len(counts)-1 - active[-1] > self.MAX_INACTIVITY_GAP_MINUTES:
+                return 0
+            gaps = np.flatnonzero(np.diff(active) > self.MAX_INACTIVITY_GAP_MINUTES + 1)
+            start = active[gaps[-1]+1] if len(gaps) > 0 else active[0]
+            if start > self.MAX_INACTIVITY_GAP_MINUTES or len(counts) < window:
+                return int(len(counts)-1 - start)
+            window *= 10  # it may have started earlier than this, look further back
 
     def get_total_usage_minutes(self, since_seconds_ago) -> dict[str, int]:
         now = datetime.datetime.now()

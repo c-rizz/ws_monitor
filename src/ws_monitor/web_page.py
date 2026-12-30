@@ -197,8 +197,7 @@ def stats_table_rows() -> list[dict[str, str]]:
                  "top_vram_users": text(stats.get("top_vram_users")),
                  "daily_load": percent(stats.get("daily_load")),
                  "weekly_load": percent(stats.get("weekly_load")),
-                 "active_users": text(stats.get("active_users")),
-                 "active_periods": text(stats.get("active_periods"))})
+                 "active_users": text(stats.get("active_users"))})
   return rows
 
 @app.route("/user_usage_percent_<int:duration_sec>")
@@ -209,10 +208,11 @@ def user_usage_percent(duration_sec):
 
 @app.route("/current_usage")
 def current_usage():
-  """Who is using the workstations right now, on the same scale as the usage lists: 100% per workstation."""
+  """Who is using the workstations right now, on the same scale as the usage lists: 100% per workstation,
+  and for how long they've been using at least that many."""
   current = current_app.subscriber.get_current_usage()
   # A workstation in use for the whole of a one-minute period counts as one minute: n workstations give n×100%
-  usage = format_usage_percent(current["workstations_by_user"], 60)
+  usage = format_usage_percent(current["workstations_by_user"], 60, current["active_minutes_by_user"])
   return jsonify({"usage": usage, "in_use": current["in_use"], "online": current["online"]})
 
 
@@ -348,19 +348,28 @@ def short_period_label(kind: str, start: datetime) -> str:
   return start.strftime("%b")
 
 
-def format_usage_percent(usage_minutes: dict[str, int], duration_sec: int) -> str:
-  """One row per user, as a percentage of the period, where 100% is one workstation used throughout."""
+def format_minutes(minutes: int) -> str:
+  if minutes < 60:
+    return f"{minutes}m"
+  if minutes < 60*24:
+    return f"{minutes//60}h {minutes%60:02d}m"
+  return f"{minutes//(60*24)}d {minutes//60%24}h"
+
+
+def format_usage_percent(usage_minutes: dict[str, int], duration_sec: int, active_minutes: dict[str, int | None] = {}) -> str:
+  """One row per user, as a percentage of the period, where 100% is one workstation used throughout,
+  followed by for how long it's been so for the users in active_minutes."""
   total_minutes = duration_sec // 60
   usage_percent = {user: (minutes / total_minutes) * 100 for user, minutes in usage_minutes.items() if total_minutes > 0}
   usage_percent = {k: v for k, v in usage_percent.items() if v >= 0.1}
-  sorted_usage = sorted(((demo_text(user), percent) for user, percent in usage_percent.items()), key=lambda item: item[1], reverse=True)
+  sorted_usage = sorted(((demo_text(user), percent, active_minutes.get(user)) for user, percent in usage_percent.items()), key=lambda item: item[1], reverse=True)
 
   if not sorted_usage:
     usage_percent_text = ""
   else:
-    max_name_len = max(len(user) for user, _ in sorted_usage)
+    max_name_len = max(len(user) for user, _, _ in sorted_usage)
     rows = []
-    for user, percent in sorted_usage:
+    for user, percent, minutes in sorted_usage:
 
       
       if percent > 300:
@@ -373,7 +382,8 @@ def format_usage_percent(usage_minutes: dict[str, int], duration_sec: int) -> st
           color = "🟩" #"🙂"
       else:
           color = "⬜" #"🙃"
-      rows.append(f"{color} {user.ljust(max_name_len)}  {percent:6.2f}%")
+      active_for = "" if minutes is None else f"  for {format_minutes(minutes)}"
+      rows.append(f"{color} {user.ljust(max_name_len)}  {percent:6.2f}%{active_for}")
     usage_percent_text = "\n".join(rows)
   return usage_percent_text
 

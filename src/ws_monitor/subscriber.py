@@ -545,7 +545,7 @@ class WorkstationStatus:
 
 class Subscriber():
     # Dropping below the current number of workstations for up to this long doesn't restart a user's active time
-    MAX_INACTIVITY_GAP_MINUTES = 2
+    MAX_INACTIVITY_GAP_MINUTES = 5
 
     def __init__(self,  server : str = "tcp://*:9452",
                         data_folder : str = "./data",

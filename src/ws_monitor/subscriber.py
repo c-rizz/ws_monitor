@@ -102,7 +102,7 @@ class UsageStats:
         activity = np.zeros(total_minutes, dtype=bool)
         monitored = np.zeros(total_minutes, dtype=bool)
         users = np.zeros(total_minutes, dtype=np.uint16)
-        cursor = start_dt
+        cursor = _floor_minute(start_dt)  # with leftover seconds the loop would never get past the end of a year
         pos = 0
         while pos < total_minutes:
             year = cursor.year
